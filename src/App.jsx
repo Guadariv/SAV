@@ -44,7 +44,7 @@ import {
 } from 'lucide-react';
 
 // ============================================================================
-// CLIENTE LIGERO NATIVO PARA SUPABASE (REST + AUTH + STORAGE)
+// CLIENTE LIGERO NATIVO PARA SUPABASE (REST + AUTH + STORAGE + AUTO-REFRESH)
 // ============================================================================
 const createNativeSupabaseClient = (supabaseUrl, supabaseKey) => {
   const baseUrl = supabaseUrl.replace(/\/rest\/v1\/?$/, '').replace(/\/$/, '');
@@ -54,6 +54,70 @@ const createNativeSupabaseClient = (supabaseUrl, supabaseKey) => {
 
   const notifyListeners = (event, session) => {
     listeners.forEach((cb) => cb(event, session));
+  };
+
+  const persistSession = (sessionObj) => {
+    currentSession = sessionObj;
+    accessToken = sessionObj?.access_token || null;
+    if (sessionObj) {
+      window.localStorage.setItem('sb_session', JSON.stringify(sessionObj));
+    } else {
+      window.localStorage.removeItem('sb_session');
+      window.sessionStorage.removeItem('sb_session');
+    }
+  };
+
+  const refreshAccessToken = async () => {
+    if (!currentSession?.refresh_token) return false;
+    try {
+      const headers = {
+        apikey: supabaseKey,
+        'Content-Type': 'application/json'
+      };
+      if (supabaseKey.startsWith('eyJ')) {
+        headers.Authorization = `Bearer ${supabaseKey}`;
+      }
+      const res = await fetch(`${baseUrl}/auth/v1/token?grant_type=refresh_token`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ refresh_token: currentSession.refresh_token })
+      });
+      if (!res.ok) {
+        persistSession(null);
+        notifyListeners('SIGNED_OUT', null);
+        return false;
+      }
+      const data = await res.json();
+      persistSession(data);
+      notifyListeners('TOKEN_REFRESHED', data);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const fetchWithAutoRefresh = async (url, options = {}) => {
+    const buildHeaders = () => {
+      const h = {
+        apikey: supabaseKey,
+        ...(options.headers || {})
+      };
+      if (accessToken) {
+        h.Authorization = `Bearer ${accessToken}`;
+      } else if (supabaseKey.startsWith('eyJ')) {
+        h.Authorization = `Bearer ${supabaseKey}`;
+      }
+      return h;
+    };
+
+    let res = await fetch(url, { ...options, headers: buildHeaders() });
+    if (res.status === 401 && currentSession?.refresh_token) {
+      const refreshed = await refreshAccessToken();
+      if (refreshed) {
+        res = await fetch(url, { ...options, headers: buildHeaders() });
+      }
+    }
+    return res;
   };
 
   const getHeaders = (extra = {}) => {
@@ -81,6 +145,11 @@ const createNativeSupabaseClient = (supabaseUrl, supabaseKey) => {
             const parsed = JSON.parse(raw);
             accessToken = parsed.access_token;
             currentSession = parsed;
+            // Verificar/renovar token si lleva más de 45 minutos guardado
+            const nowSec = Math.floor(Date.now() / 1000);
+            if (parsed.expires_at && parsed.expires_at - 300 < nowSec) {
+              await refreshAccessToken();
+            }
           }
         } catch {
           currentSession = null;
@@ -122,9 +191,7 @@ const createNativeSupabaseClient = (supabaseUrl, supabaseKey) => {
             }
           };
         }
-        accessToken = data.access_token;
-        currentSession = data;
-        window.localStorage.setItem('sb_session', JSON.stringify(data));
+        persistSession(data);
         notifyListeners('SIGNED_IN', data);
         return { data, error: null };
       },
@@ -147,9 +214,7 @@ const createNativeSupabaseClient = (supabaseUrl, supabaseKey) => {
           };
         }
         if (data.access_token) {
-          accessToken = data.access_token;
-          currentSession = data;
-          window.localStorage.setItem('sb_session', JSON.stringify(data));
+          persistSession(data);
           notifyListeners('SIGNED_IN', data);
         }
         return { data, error: null };
@@ -161,10 +226,7 @@ const createNativeSupabaseClient = (supabaseUrl, supabaseKey) => {
             headers: getHeaders()
           }).catch(() => {});
         }
-        accessToken = null;
-        currentSession = null;
-        window.localStorage.removeItem('sb_session');
-        window.sessionStorage.removeItem('sb_session');
+        persistSession(null);
         notifyListeners('SIGNED_OUT', null);
       }
     },
@@ -183,7 +245,9 @@ const createNativeSupabaseClient = (supabaseUrl, supabaseKey) => {
             },
             async then(resolve, reject) {
               try {
-                const res = await fetch(queryUrl, { headers: getHeaders() });
+                const res = await fetchWithAutoRefresh(queryUrl, {
+                  headers: { 'Content-Type': 'application/json' }
+                });
                 const data = await res.json();
                 if (!res.ok) {
                   resolve({ data: null, error: { message: data.message || 'Error consultando tabla' } });
@@ -200,9 +264,9 @@ const createNativeSupabaseClient = (supabaseUrl, supabaseKey) => {
         },
         async insert(rows) {
           try {
-            const res = await fetch(`${baseUrl}/rest/v1/${table}`, {
+            const res = await fetchWithAutoRefresh(`${baseUrl}/rest/v1/${table}`, {
               method: 'POST',
-              headers: getHeaders({ Prefer: 'return=representation' }),
+              headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
               body: JSON.stringify(rows)
             });
             const data = await res.json();
@@ -218,11 +282,11 @@ const createNativeSupabaseClient = (supabaseUrl, supabaseKey) => {
           return {
             async eq(col, val) {
               try {
-                const res = await fetch(
+                const res = await fetchWithAutoRefresh(
                   `${baseUrl}/rest/v1/${table}?${encodeURIComponent(col)}=eq.${encodeURIComponent(val)}`,
                   {
                     method: 'PATCH',
-                    headers: getHeaders({ Prefer: 'return=representation' }),
+                    headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
                     body: JSON.stringify(payload)
                   }
                 );
@@ -241,11 +305,11 @@ const createNativeSupabaseClient = (supabaseUrl, supabaseKey) => {
           return {
             async eq(col, val) {
               try {
-                const res = await fetch(
+                const res = await fetchWithAutoRefresh(
                   `${baseUrl}/rest/v1/${table}?${encodeURIComponent(col)}=eq.${encodeURIComponent(val)}`,
                   {
                     method: 'DELETE',
-                    headers: getHeaders()
+                    headers: { 'Content-Type': 'application/json' }
                   }
                 );
                 if (!res.ok) {
@@ -266,18 +330,9 @@ const createNativeSupabaseClient = (supabaseUrl, supabaseKey) => {
         return {
           async upload(path, file) {
             try {
-              const headers = {
-                apikey: supabaseKey,
-                'x-upsert': 'true'
-              };
-              if (accessToken) {
-                headers.Authorization = `Bearer ${accessToken}`;
-              } else if (supabaseKey.startsWith('eyJ')) {
-                headers.Authorization = `Bearer ${supabaseKey}`;
-              }
-              const res = await fetch(`${baseUrl}/storage/v1/object/${bucket}/${path}`, {
+              const res = await fetchWithAutoRefresh(`${baseUrl}/storage/v1/object/${bucket}/${path}`, {
                 method: 'POST',
-                headers,
+                headers: { 'x-upsert': 'true' },
                 body: file
               });
               const data = await res.json();
@@ -291,9 +346,9 @@ const createNativeSupabaseClient = (supabaseUrl, supabaseKey) => {
           },
           async createSignedUrl(path, expiresIn = 3600) {
             try {
-              const res = await fetch(`${baseUrl}/storage/v1/object/sign/${bucket}/${path}`, {
+              const res = await fetchWithAutoRefresh(`${baseUrl}/storage/v1/object/sign/${bucket}/${path}`, {
                 method: 'POST',
-                headers: getHeaders(),
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ expiresIn })
               });
               const data = await res.json();
