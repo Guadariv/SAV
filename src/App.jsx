@@ -1,4 +1,3 @@
-
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Home,
@@ -75,7 +74,9 @@ const createNativeSupabaseClient = (supabaseUrl, supabaseKey) => {
     auth: {
       async getSession() {
         try {
-          const raw = window.sessionStorage.getItem('sb_session');
+          const raw =
+            window.localStorage.getItem('sb_session') ||
+            window.sessionStorage.getItem('sb_session');
           if (raw) {
             const parsed = JSON.parse(raw);
             accessToken = parsed.access_token;
@@ -123,7 +124,7 @@ const createNativeSupabaseClient = (supabaseUrl, supabaseKey) => {
         }
         accessToken = data.access_token;
         currentSession = data;
-        window.sessionStorage.setItem('sb_session', JSON.stringify(data));
+        window.localStorage.setItem('sb_session', JSON.stringify(data));
         notifyListeners('SIGNED_IN', data);
         return { data, error: null };
       },
@@ -148,7 +149,7 @@ const createNativeSupabaseClient = (supabaseUrl, supabaseKey) => {
         if (data.access_token) {
           accessToken = data.access_token;
           currentSession = data;
-          window.sessionStorage.setItem('sb_session', JSON.stringify(data));
+          window.localStorage.setItem('sb_session', JSON.stringify(data));
           notifyListeners('SIGNED_IN', data);
         }
         return { data, error: null };
@@ -162,6 +163,7 @@ const createNativeSupabaseClient = (supabaseUrl, supabaseKey) => {
         }
         accessToken = null;
         currentSession = null;
+        window.localStorage.removeItem('sb_session');
         window.sessionStorage.removeItem('sb_session');
         notifyListeners('SIGNED_OUT', null);
       }
@@ -333,20 +335,43 @@ const formatCurrency = (val) => {
 // ============================================================================
 // CONFIGURACIÓN Y CONEXIÓN PERSISTENTE CON SUPABASE
 // ============================================================================
+const getViteEnv = (key) => {
+  try {
+    // eslint-disable-next-line no-new-func
+    const env = new Function('return typeof import.meta !== "undefined" ? import.meta.env : undefined')();
+    return env?.[key] || '';
+  } catch {
+    return '';
+  }
+};
+
+const DEFAULT_SUPABASE_URL =
+  getViteEnv('VITE_SUPABASE_URL') || 'https://pwgswabflwckinkjdps.supabase.co';
+
+const DEFAULT_SUPABASE_KEY = getViteEnv('VITE_SUPABASE_ANON_KEY') || '';
+
 const getStoredSupabaseConfig = () => {
   try {
-    const savedUrl = window.sessionStorage.getItem('sb_url') || '';
-    const savedKey = window.sessionStorage.getItem('sb_key') || '';
+    const savedUrl =
+      window.localStorage.getItem('sb_url') ||
+      window.sessionStorage.getItem('sb_url') ||
+      DEFAULT_SUPABASE_URL;
+    const savedKey =
+      window.localStorage.getItem('sb_key') ||
+      window.sessionStorage.getItem('sb_key') ||
+      DEFAULT_SUPABASE_KEY;
     return { url: savedUrl, key: savedKey };
   } catch {
-    return { url: '', key: '' };
+    return { url: DEFAULT_SUPABASE_URL, key: DEFAULT_SUPABASE_KEY };
   }
 };
 
 export default function App() {
   // Estado de configuración de Supabase
   const [sbConfig, setSbConfig] = useState(getStoredSupabaseConfig);
-  const [showConfigModal, setShowConfigModal] = useState(!getStoredSupabaseConfig().url);
+  const [showConfigModal, setShowConfigModal] = useState(
+    !getStoredSupabaseConfig().url || !getStoredSupabaseConfig().key
+  );
   const [tempUrl, setTempUrl] = useState(sbConfig.url);
   const [tempKey, setTempKey] = useState(sbConfig.key);
 
@@ -530,10 +555,25 @@ export default function App() {
   const [reportConcept, setReportConcept] = useState('');
   const [isRestoringBackup, setIsRestoringBackup] = useState(false);
 
-  // Función auxiliar para notificaciones elegantes (sin alert)
+  // Utilidad para notificaciones visuales
   const notify = (message, type = 'success') => {
     setToast({ message, type });
-    setTimeout(() => setToast(null), 4000);
+    setTimeout(() => setToast(null), 4200);
+  };
+
+  // Guardar credenciales de Supabase de forma permanente en el navegador
+  const handleSaveSupabaseConfig = (e) => {
+    e.preventDefault();
+    if (!tempUrl.startsWith('https://') || tempKey.length < 20) {
+      setAuthError('Por favor ingresa una URL (https://...) y una Anon Key válidas de Supabase.');
+      return;
+    }
+    window.localStorage.setItem('sb_url', tempUrl.trim());
+    window.localStorage.setItem('sb_key', tempKey.trim());
+    setSbConfig({ url: tempUrl.trim(), key: tempKey.trim() });
+    setShowConfigModal(false);
+    setAuthError('');
+    notify('Conexión con Supabase guardada permanentemente.');
   };
 
   // Verificar sesión activa en Supabase
@@ -612,21 +652,6 @@ export default function App() {
     } catch (err) {
       console.error('No se pudo guardar en auditoría:', err);
     }
-  };
-
-  // Guardar credenciales de Supabase en memoria de sesión
-  const handleSaveSupabaseConfig = (e) => {
-    e.preventDefault();
-    if (!tempUrl.startsWith('https://') || tempKey.length < 20) {
-      setAuthError('Por favor ingresa una URL (https://...) y una Anon Key válidas de Supabase.');
-      return;
-    }
-    window.sessionStorage.setItem('sb_url', tempUrl.trim());
-    window.sessionStorage.setItem('sb_key', tempKey.trim());
-    setSbConfig({ url: tempUrl.trim(), key: tempKey.trim() });
-    setShowConfigModal(false);
-    setAuthError('');
-    notify('Conexión con Supabase configurada correctamente.');
   };
 
   // Iniciar Sesión
